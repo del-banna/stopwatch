@@ -84,23 +84,50 @@ class Controller {
     }
 
     onStateUpdate(prop = undefined, val = undefined, data = {}) {
-        const settings = this.appData.settings;
+        try {
+            const settings = this.appData.settings;
 
-        if (!settings.concurrency && prop === "resume" && !!data.stopwatch) {
-            let target = data.stopwatch;
-            this.listBinding.stopwatchList.forEach(stopwatch => {
-                if (stopwatch !== target && stopwatch.active)
-                    stopwatch.pause();
-            });
-            //requires object reference. Must update onStateUpdate to pass it.
+            if (!settings.concurrency && prop === "resume" && !!data.stopwatch) {
+                let target = data.stopwatch;
+                this.listBinding.stopwatchList.forEach(stopwatch => {
+                    if (stopwatch !== target && stopwatch.active)
+                        stopwatch.pause();
+                });
+                //requires object reference. Must update onStateUpdate to pass it.
+            }
+
+            if (prop === "concurrency" && !settings.concurrency) {
+                this.listBinding.stopwatchList.pauseAll();
+            }
+
+            if (settings.dynamicURL)
+                this.updateBrowserURLDataQuery();
+        } finally {
+            // Runs even if the URL update fails (for example in a sandboxed frame).
+            this.notifyParent(prop, val, data.stopwatch);
         }
+    }
 
-        if (prop === "concurrency" && !settings.concurrency) {
-            this.listBinding.stopwatchList.pauseAll();
+    // When this app is shown in a frame, tell the page around it about every state change,
+    // with the full current data. Does nothing when the app is not in a frame.
+    notifyParent(change = undefined, value = undefined, /**@type {Stopwatch}*/ stopwatch = undefined) {
+        if (window.parent === window)
+            return;
+        try {
+            window.parent.postMessage({
+                type: "stopwatch-state",
+                change,
+                // Only simple values can be sent; lists of stopwatches are left out (the data carries them).
+                value: ["string", "number", "boolean"].includes(typeof value) ? value : undefined,
+                stopwatch: stopwatch ? stopwatch.name : undefined,
+                data: this.appData.asObject(),
+                href: window.location.href,
+                height: document.documentElement.scrollHeight
+            }, "*");
+        } catch (err) {
+            console.warn("Failed to notify the parent frame.");
+            console.error(err);
         }
-
-        if (settings.dynamicURL)
-            this.updateBrowserURLDataQuery();
     }
 
     importStopwatch(/**@type {Stopwatch}*/ stopwatch) {
@@ -187,7 +214,13 @@ class Controller {
     }
 
     updateBrowserURLDataQuery() {
-        history.pushState({}, null, this.getDataQueryString());
+        try {
+            history.pushState({}, null, this.getDataQueryString());
+        } catch (err) {
+            // Some sandboxed frames refuse URL changes; keep the app working without them.
+            console.warn("Failed to update the browser URL.");
+            console.error(err);
+        }
     }
 }
 
@@ -219,6 +252,9 @@ controller.importDataFromQueryString();
 if (!controller.listBinding.stopwatchList.internalMap.size) {
     controller.createStopwatch();
 }
+
+// Send the loaded state to the page around this app, if it is in a frame.
+controller.notifyParent("load");
 
 // Accessible through DOM
 window.controller = controller;
